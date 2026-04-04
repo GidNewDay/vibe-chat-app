@@ -80,7 +80,7 @@ export default function Chat() {
       }
     };
 
-    playVoice();
+    //playVoice(); // uncomment to enable voice output
 
     // Функция очистки (Cleanup)
     return () => {
