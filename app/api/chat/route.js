@@ -20,10 +20,10 @@ function smtpFailureHint(smtpMessage) {
 function toCoreMessagesRobust(rawMessages, tools) {
   const stripped = Array.isArray(rawMessages)
     ? rawMessages.map((message) => {
-        const copy = { ...message };
-        delete copy.id;
-        return copy;
-      })
+      const copy = { ...message };
+      delete copy.id;
+      return copy;
+    })
     : [];
   for (let n = stripped.length; n >= 0; n--) {
     try {
@@ -73,14 +73,13 @@ export async function POST(req) {
 
       return `Ты — агент многоканальной службы поддержки. 
       Если пользователь хочет получить официальный ответ, используй электронную почту. 
-      Если ему нужно срочное уведомление, используйте Telegram. 
+      Если ему нужно срочное уведомление, используй VKontakte. 
       Ты также можешь сохранять логи на Google Диске".`;
     };
 
-    const toolTruthPrefix = `[КРИТИЧНО — send_email]
-Не пиши пользователю про ошибку SMTP или «не удалось отправить», пока не получен результат инструмента send_email.
-После вызова send_email отвечай строго по результату: если success === true — кратко подтверди успешную отправку на адрес из результата; если success === false — перескажи пользователю текст из поля error, не выдумывай других причин.
-Если вызываешь send_email, не добавляй перед вызовом фразы вроде «не смог отправить» — сначала инструмент, потом итоговый ответ.
+    const toolTruthPrefix = `[КРИТИЧНО — инструменты]
+Не пиши пользователю про ошибку или успех отправки до получения результата инструмента.
+После вызова любого инструмента отвечай строго по результату: если success === true — подтверди успех, если success === false — передай текст из поля error без домыслов.
 
 `;
 
@@ -199,10 +198,10 @@ export async function POST(req) {
           const smtp =
             process.env.EMAIL_SMTP_HOST != null && process.env.EMAIL_SMTP_HOST !== ''
               ? {
-                  host: process.env.EMAIL_SMTP_HOST,
-                  port: Number(process.env.EMAIL_SMTP_PORT) || 465,
-                  secure: process.env.EMAIL_SMTP_SECURE !== 'false',
-                }
+                host: process.env.EMAIL_SMTP_HOST,
+                port: Number(process.env.EMAIL_SMTP_PORT) || 465,
+                secure: process.env.EMAIL_SMTP_SECURE !== 'false',
+              }
               : isMailRu
                 ? mailRuSmtp
                 : yandexSmtp;
@@ -250,18 +249,18 @@ export async function POST(req) {
           }
         },
       }),
-      send_telegram: tool({
+      send_vk: tool({
         description:
-          'Отправляет текст в Telegram админу через Bot API (sendMessage). Нужны TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID.',
+          'Отправляет сообщение пользователю ВКонтакте от имени сообщества через VK API (messages.send). Нужны VK_GROUP_TOKEN и VK_USER_ID в .env.local.',
         parameters: z.object({
-          message: z.string().describe('Content to notify via Telegram'),
+          message: z.string().describe('Текст сообщения для отправки'),
         }),
         experimental_toToolResultContent: (r) => {
           if (r.success) {
             return [
               {
                 type: 'text',
-                text: `TELEGRAM: УСПЕХ. ${r.summary ?? 'Сообщение доставлено.'} Сообщи пользователю по-русски кратко.`,
+                text: `VK: УСПЕХ. ${r.summary} Сообщи пользователю по-русски кратко, что уведомление отправлено ВКонтакте.`,
               },
             ];
           }
@@ -269,90 +268,73 @@ export async function POST(req) {
           return [
             {
               type: 'text',
-              text: `TELEGRAM: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Объясни пользователю по-русски.`,
+              text: `VK: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Объясни пользователю по-русски.`,
             },
           ];
         },
         execute: async ({ message }) => {
-          console.log(">>> Multi-channel: Notifying via Telegram...");
+          console.log(">>> Multi-channel: Sending VK message...");
 
-          const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim();
-          const CHAT_ID_RAW = process.env.TELEGRAM_CHAT_ID?.trim();
+          const token = process.env.VK_GROUP_TOKEN?.trim();
+          const userId = process.env.VK_USER_ID?.trim();
 
-          if (!BOT_TOKEN || !CHAT_ID_RAW) {
+          if (!token || !userId) {
             return {
               success: false,
-              channel: 'Telegram',
-              error: 'Не заданы TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID',
-              hint: 'Добавьте в .env.local токен от @BotFather и chat_id (напишите боту /start, затем узнайте id через getUpdates).',
+              error: 'Не заданы VK_GROUP_TOKEN или VK_USER_ID в .env.local',
+              hint: 'Создайте сообщество ВКонтакте, включите сообщения, получите токен сообщества и укажите ID получателя.',
             };
           }
 
-          const chatId = /^-?\d+$/.test(CHAT_ID_RAW) ? Number(CHAT_ID_RAW) : CHAT_ID_RAW;
-          const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
-          const payload = {
-            chat_id: chatId,
-            text: `📢 New Ticket: ${message}`.slice(0, 4096),
-          };
+          const text = `📩 Новое уведомление от ИИ-Агента:\n\n${message}`.slice(0, 4096);
+          const randomId = Math.floor(Math.random() * 1e9);
 
-          const controller = new AbortController();
-          const timeoutMs = 15_000;
-          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          const params = new URLSearchParams({
+            user_id: userId,
+            message: text,
+            random_id: String(randomId),
+            access_token: token,
+            v: '5.199',
+          });
 
           try {
-            const response = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-              signal: controller.signal,
-            });
+            const response = await fetch(
+              `https://api.vk.com/method/messages.send?${params.toString()}`,
+              { method: 'POST' },
+            );
+            const data = await response.json();
 
-            const responseText = await response.text();
-            let data;
-            try {
-              data = JSON.parse(responseText);
-            } catch {
-              data = null;
-            }
-
-            if (!response.ok) {
+            if (data.error) {
+              const errText = `VK API error ${data.error.error_code}: ${data.error.error_msg}`;
+              console.error('>>> ОШИБКА VK:', errText);
               return {
                 success: false,
-                channel: 'Telegram',
-                error: `HTTP ${response.status}: ${responseText.slice(0, 500)}`,
-              };
-            }
-
-            if (data && data.ok === false) {
-              const desc = typeof data.description === 'string' ? data.description : responseText.slice(0, 500);
-              return {
-                success: false,
-                channel: 'Telegram',
-                error: desc,
+                error: errText,
                 hint:
-                  /chat not found|bot was blocked|user is deactivated|have no rights/i.test(desc)
-                    ? 'Проверьте TELEGRAM_CHAT_ID и что пользователь написал боту /start; для группы добавьте бота и дайте право писать.'
-                    : undefined,
+                  data.error.error_code === 7
+                    ? 'Нет прав: добавьте scope messages при получении токена сообщества.'
+                    : data.error.error_code === 901 || data.error.error_code === 902
+                      ? 'Пользователь запретил сообщения от сообществ: он должен разрешить в настройках ВКонтакте.'
+                      : data.error.error_code === 100
+                        ? 'Проверьте VK_USER_ID — должен быть числовой id пользователя.'
+                        : undefined,
               };
             }
 
+            console.log(">>> VK УСПЕШНО отправлен! message_id:", data.response);
             return {
               success: true,
-              channel: 'Telegram',
-              summary: 'Сообщение принято Telegram Bot API и отправлено в указанный chat_id.',
-              messageId: data?.result?.message_id ?? null,
+              channel: 'VK',
+              summary: `Сообщение отправлено пользователю ВКонтакте (id: ${userId}).`,
+              messageId: data.response ?? null,
             };
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
-            const aborted = error instanceof Error && error.name === 'AbortError';
+            console.error('>>> ОШИБКА VK:', msg);
             return {
               success: false,
-              channel: 'Telegram',
-              error: aborted ? `Таймаут ${timeoutMs / 1000} с при запросе к api.telegram.org` : msg,
-              hint: aborted ? 'Проверьте сеть, VPN или файрвол; сервер должен выходить в интернет.' : undefined,
+              error: msg,
             };
-          } finally {
-            clearTimeout(timer);
           }
         },
       }),
