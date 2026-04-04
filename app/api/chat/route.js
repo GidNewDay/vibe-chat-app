@@ -1,7 +1,9 @@
 import { createOpenAI } from '@ai-sdk/openai';
-import { convertToCoreMessages, streamText, tool } from 'ai';
+import { convertToModelMessages, stepCountIs, streamText, tool, zodSchema } from 'ai';
 import { z } from 'zod';
 import nodemailer from 'nodemailer';
+
+import { retrieveRagContext, textFromUiMessage } from '../../../lib/rag/context.js';
 
 function smtpFailureHint(smtpMessage) {
   const m = String(smtpMessage);
@@ -17,7 +19,7 @@ function smtpFailureHint(smtpMessage) {
   return null;
 }
 
-function toCoreMessagesRobust(rawMessages, tools) {
+async function toModelMessagesRobust(rawMessages, tools) {
   const stripped = Array.isArray(rawMessages)
     ? rawMessages.map((message) => {
       const copy = { ...message };
@@ -27,7 +29,7 @@ function toCoreMessagesRobust(rawMessages, tools) {
     : [];
   for (let n = stripped.length; n >= 0; n--) {
     try {
-      return convertToCoreMessages(stripped.slice(0, n), { tools });
+      return await convertToModelMessages(stripped.slice(0, n), { tools });
     } catch {
       /* incomplete tool state in history — trim and retry */
     }
@@ -38,7 +40,8 @@ function toCoreMessagesRobust(rawMessages, tools) {
 export async function POST(req) {
   try {
     // Достаем messages, модель и НОВЫЙ параметр customPrompt из тела запроса
-    const { messages, model: requestedModel, customPrompt } = await req.json();
+    const { messages, model: requestedModel, customPrompt, useRag = true } =
+      await req.json();
 
     const apiKey = process.env.OPENAI_API_KEY;
     const baseURL = process.env.OPENAI_BASE_URL;
@@ -86,14 +89,31 @@ export async function POST(req) {
     const toolTruthSuffix = `
 Результаты инструментов важнее любых предположений модели.`;
 
-    const system = `${toolTruthPrefix}${getSystemPrompt()}${toolTruthSuffix}`;
+    let ragBlock = '';
+    if (useRag !== false) {
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+      const queryText = textFromUiMessage(lastUser);
+      const { text: ragText } = await retrieveRagContext(queryText);
+      if (ragText) {
+        ragBlock = `
+
+[Контекст из базы знаний (PDF, LlamaIndex RAG)]
+${ragText}
+
+Опирайся на этот контекст, когда он относится к вопросу; при цитировании укажи страницу из метаданных. Если фрагменты не по теме — отвечай по общим знаниям и не выдумывай содержание документа.`;
+      }
+    }
+
+    const system = `${toolTruthPrefix}${getSystemPrompt()}${ragBlock}${toolTruthSuffix}`;
 
     const agentTools = {
       save_to_google_drive: tool({
         description: 'Сохраняет важную информацию или заметки в Google Таблицу',
-        parameters: z.object({
-          text: z.string().describe('Текст для записи'),
-        }),
+        inputSchema: zodSchema(
+          z.object({
+            text: z.string().describe('Текст для записи'),
+          }),
+        ),
         execute: async ({ text }) => {
           console.log(">>> Агент вызывает инструмент записи в Google Drive:", text);
           if (!GOOGLE_SCRIPT_URL) return { error: 'Script URL not found' };
@@ -111,9 +131,11 @@ export async function POST(req) {
       }),
       route_to_tech_support: tool({
         description: 'Используй это, если у пользователя техническая проблема (баги, ошибки, не работает сайт).',
-        parameters: z.object({
-          issue_description: z.string().describe('Описание технической проблемы'),
-        }),
+        inputSchema: zodSchema(
+          z.object({
+            issue_description: z.string().describe('Описание технической проблемы'),
+          }),
+        ),
         execute: async ({ issue_description }) => {
           console.log(">>> Оркестратор: Передаю тикет в ТЕХОТДЕЛ:", issue_description);
           return {
@@ -124,9 +146,11 @@ export async function POST(req) {
       }),
       route_to_billing: tool({
         description: 'Используй это, если вопрос касается денег, чеков, возвратов или подписок.',
-        parameters: z.object({
-          billing_details: z.string().describe('Детали финансового вопроса'),
-        }),
+        inputSchema: zodSchema(
+          z.object({
+            billing_details: z.string().describe('Детали финансового вопроса'),
+          }),
+        ),
         execute: async ({ billing_details }) => {
           console.log(">>> Оркестратор: Передаю тикет в БУХГАЛТЕРИЮ:", billing_details);
           return {
@@ -138,27 +162,25 @@ export async function POST(req) {
       send_email: tool({
         description:
           'Отправляет письмо через SMTP. Не утверждай об ошибке до результата. После вызова ориентируйся на текст результата инструмента.',
-        parameters: z.object({
-          to: z.string().describe('Recipient email address'),
-          subject: z.string().describe('Email subject'),
-          body: z.string().describe('Email content'),
-        }),
-        experimental_toToolResultContent: (r) => {
+        inputSchema: zodSchema(
+          z.object({
+            to: z.string().describe('Recipient email address'),
+            subject: z.string().describe('Email subject'),
+            body: z.string().describe('Email content'),
+          }),
+        ),
+        toModelOutput: ({ output: r }) => {
           if (r.success) {
-            return [
-              {
-                type: 'text',
-                text: `ОТПРАВКА ПИСЬМА: УСПЕХ. ${r.summary} Сообщи пользователю по-русски одним коротким абзацем, что письмо отправлено (укажи получателя). Не упоминай ошибку авторизации.`,
-              },
-            ];
+            return {
+              type: 'text',
+              value: `ОТПРАВКА ПИСЬМА: УСПЕХ. ${r.summary} Сообщи пользователю по-русски одним коротким абзацем, что письмо отправлено (укажи получателя). Не упоминай ошибку авторизации.`,
+            };
           }
           const hint = 'hint' in r && r.hint ? ` ${r.hint}` : '';
-          return [
-            {
-              type: 'text',
-              text: `ОТПРАВКА ПИСЬМА: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Сообщи пользователю по-русски, включая подсказку выше если есть.`,
-            },
-          ];
+          return {
+            type: 'text',
+            value: `ОТПРАВКА ПИСЬМА: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Сообщи пользователю по-русски, включая подсказку выше если есть.`,
+          };
         },
         execute: async ({ to, subject, body }) => {
           console.log(">>> Multi-channel: Sending Email to:", to);
@@ -252,25 +274,23 @@ export async function POST(req) {
       send_vk: tool({
         description:
           'Отправляет сообщение пользователю ВКонтакте от имени сообщества через VK API (messages.send). Нужны VK_GROUP_TOKEN и VK_USER_ID в .env.local.',
-        parameters: z.object({
-          message: z.string().describe('Текст сообщения для отправки'),
-        }),
-        experimental_toToolResultContent: (r) => {
+        inputSchema: zodSchema(
+          z.object({
+            message: z.string().describe('Текст сообщения для отправки'),
+          }),
+        ),
+        toModelOutput: ({ output: r }) => {
           if (r.success) {
-            return [
-              {
-                type: 'text',
-                text: `VK: УСПЕХ. ${r.summary} Сообщи пользователю по-русски кратко, что уведомление отправлено ВКонтакте.`,
-              },
-            ];
+            return {
+              type: 'text',
+              value: `VK: УСПЕХ. ${r.summary} Сообщи пользователю по-русски кратко, что уведомление отправлено ВКонтакте.`,
+            };
           }
           const hint = 'hint' in r && r.hint ? ` ${r.hint}` : '';
-          return [
-            {
-              type: 'text',
-              text: `VK: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Объясни пользователю по-русски.`,
-            },
-          ];
+          return {
+            type: 'text',
+            value: `VK: ОШИБКА. ${r.error ?? 'Неизвестная ошибка'}${hint} Объясни пользователю по-русски.`,
+          };
         },
         execute: async ({ message }) => {
           console.log(">>> Multi-channel: Sending VK message...");
@@ -340,20 +360,17 @@ export async function POST(req) {
       }),
     };
 
-    const coreMessages = toCoreMessagesRobust(messages, agentTools);
+    const modelMessages = await toModelMessagesRobust(messages, agentTools);
 
-    const result = await streamText({
+    const result = streamText({
       model: openai(modelId),
-      messages: coreMessages,
+      messages: modelMessages,
       system,
       tools: agentTools,
-      maxSteps: 5,
+      stopWhen: stepCountIs(5),
     });
 
-    return result.toDataStreamResponse({
-      getErrorMessage: (error) =>
-        error instanceof Error ? error.message : String(error),
-    });
+    return result.toUIMessageStreamResponse();
 
   } catch (error) {
     console.error(">>> API ROUTE ERROR:", error);

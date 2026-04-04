@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# LlamaIndex RAG vector store (rebuild with npm run rag:build)
+/data/rag_index/

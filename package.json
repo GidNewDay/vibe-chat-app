@@ -6,12 +6,16 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "rag:build": "node scripts/build-rag-index.mjs"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^1.1.0",
+    "@ai-sdk/openai": "^3.0.50",
     "@ai-sdk/react": "^3.0.145",
-    "ai": "^4.1.0",
+    "@llamaindex/openai": "^0.4.22",
+    "@llamaindex/readers": "^3.1.21",
+    "ai": "^6.0.143",
+    "llamaindex": "^0.12.1",
     "lucide-react": "^0.460.0",
     "next": "15.x.x",
     "nodemailer": "^8.0.4",

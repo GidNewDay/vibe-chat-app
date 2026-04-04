@@ -1,11 +1,15 @@
 'use client';
-import { useChat } from 'ai/react';
+import { useChat } from '@ai-sdk/react';
 import { useState, useRef, useEffect } from 'react';
+
+import { textFromUiMessage } from '../lib/ui-message-text.js';
 
 export default function Chat() {
   const [selectedModel, setSelectedModel] = useState('gpt-4o-mini');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('Ты — универсальный ассистент.');
+  const [useRag, setUseRag] = useState(true);
+  const [input, setInput] = useState('');
 
   const audioRef = useRef(null);
   const [textToSpeak, setTextToSpeak] = useState("");
@@ -17,16 +21,27 @@ export default function Chat() {
     return 'alloy';                              // Нейтральный
   };
 
-  const { messages, input, handleInputChange, handleSubmit, isLoading } = useChat({
+  const { messages, sendMessage, status } = useChat({
     api: '/api/chat',
     body: {
       model: selectedModel,
-      customPrompt: systemPrompt
+      customPrompt: systemPrompt,
+      useRag,
     },
-    onFinish: (message) => {
-      setTextToSpeak(message.content);
-    }
+    onFinish: ({ message }) => {
+      setTextToSpeak(textFromUiMessage(message));
+    },
   });
+
+  const isLoading = status === 'submitted' || status === 'streaming';
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const t = input.trim();
+    if (!t || isLoading) return;
+    void sendMessage({ text: t });
+    setInput('');
+  };
 
   const agentRoles = {
     general: 'Ты — универсальный ассистент.',
@@ -81,7 +96,7 @@ export default function Chat() {
       }
     };
 
-    playVoice(); // ТЕПЕРЬ ВКЛЮЧЕНО ✅
+    playVoice();
 
     return () => {
       isCancelled = true;
@@ -98,7 +113,7 @@ export default function Chat() {
       {/* HEADER */}
       <header className="border-b pb-4 mb-4 flex justify-between items-center bg-white z-10">
         <h1 className="font-bold text-xl uppercase tracking-widest text-blue-600 flex items-center gap-2">
-          Vibe Agent <span className="text-[10px] bg-blue-100 px-2 py-0.5 rounded text-blue-600">Level 2</span>
+          Vibe Agent <span className="text-[10px] bg-violet-100 px-2 py-0.5 rounded text-violet-700">Level 3 · RAG</span>
         </h1>
         <div className="flex items-center gap-2 bg-gray-100 p-2 rounded-xl">
           <select
@@ -118,7 +133,7 @@ export default function Chat() {
         {messages.map(m => (
           <div key={m.id} className={`p-4 rounded-2xl max-w-[85%] shadow-sm ${m.role === 'user' ? 'bg-blue-600 text-white ml-auto' : 'bg-gray-100 text-gray-800'}`}>
             <p className="text-[10px] uppercase font-bold opacity-50 mb-1">{m.role === 'user' ? 'You' : 'Agent'}</p>
-            <p className="leading-relaxed whitespace-pre-wrap">{m.content}</p>
+            <p className="leading-relaxed whitespace-pre-wrap">{textFromUiMessage(m)}</p>
           </div>
         ))}
         {isLoading && <div className="text-gray-400 animate-pulse text-sm italic">Агент думает...</div>}
@@ -137,10 +152,19 @@ export default function Chat() {
           onChange={(e) => setSystemPrompt(e.target.value)}
           placeholder="Задай характер агента..."
         />
-        <div className="flex gap-2 mt-2">
+        <div className="flex gap-2 mt-2 flex-wrap items-center">
           <button onClick={() => setSystemPrompt(agentRoles.general)} className="text-[10px] font-bold bg-white border px-3 py-1 rounded-lg hover:bg-gray-100">General</button>
           <button onClick={() => setSystemPrompt(agentRoles.coder)} className="text-[10px] font-bold bg-blue-50 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-100">Coder</button>
           <button onClick={() => setSystemPrompt(agentRoles.analyst)} className="text-[10px] font-bold bg-green-50 text-green-600 px-3 py-1 rounded-lg hover:bg-green-100">Analyst</button>
+          <label className="ml-auto flex items-center gap-2 text-[10px] font-bold text-violet-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={useRag}
+              onChange={(e) => setUseRag(e.target.checked)}
+              className="rounded border-violet-300 text-violet-600 focus:ring-violet-500"
+            />
+            RAG (PDF)
+          </label>
         </div>
       </div>
 
@@ -149,7 +173,7 @@ export default function Chat() {
         <input
           className="flex-1 border-2 border-gray-100 p-4 rounded-2xl shadow-xl outline-none text-black bg-white focus:border-blue-500 transition-all"
           value={input}
-          onChange={handleInputChange}
+          onChange={(e) => setInput(e.target.value)}
           placeholder="Напиши сообщение..."
         />
         <button

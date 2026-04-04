@@ -1,7 +1,15 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  serverExternalPackages: [
+    'llamaindex',
+    '@llamaindex/core',
+    '@llamaindex/openai',
+    '@llamaindex/readers',
+    '@llamaindex/env',
+    '@llamaindex/node-parser',
+    '@llamaindex/workflow',
+  ],
 };
 
 export default nextConfig;
