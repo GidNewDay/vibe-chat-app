@@ -1,4 +1,4 @@
-# 🚀 Vibe Chat AI Agent - Level 1 Documentation
+# 🚀 Vibe Chat AI Agent - Documentation
 
 Документация по реализации интеллектуального ИИ-приложения с интеграцией внешних сервисов (Google Drive, OpenAI TTS).
 

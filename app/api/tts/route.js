@@ -1,18 +1,18 @@
 export async function POST(req) {
   try {
-    const { text } = await req.json();
-    
+    const { text, voice } = await req.json();
+
     const apiKey = process.env.OPENAI_API_KEY;
     const baseURL = process.env.OPENAI_BASE_URL?.replace(/\/+$/, '');
 
     // НОРМАЛИЗАЦИЯ URL (как в твоем рабочем чате)
     // Если путь заканчивается на /v1, меняем его на /openai/v1 для аудио
     const resolvedBaseURL = (baseURL && baseURL.includes('api.proxyapi.ru') && baseURL.endsWith('/v1') && !baseURL.endsWith('/openai/v1'))
-        ? baseURL.replace(/\/v1$/, '/openai/v1')
-        : baseURL;
+      ? baseURL.replace(/\/v1$/, '/openai/v1')
+      : baseURL;
 
     const ttsUrl = `${resolvedBaseURL}/audio/speech`;
-    
+
     console.log(">>> [DEBUG] TTS Final URL:", ttsUrl);
 
     const response = await fetch(ttsUrl, {
@@ -22,8 +22,8 @@ export async function POST(req) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: "tts-1",
-        voice: "alloy",
+        model: "tts-1-hd",
+        voice: voice || "alloy",
         input: text,
       }),
     });
